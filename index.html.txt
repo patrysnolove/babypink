@@ -1,0 +1,526 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Love Heart</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background-color: #080406;
+      overflow: hidden;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      font-family: Arial, "Segoe UI", sans-serif;
+    }
+
+    canvas {
+      display: block;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="heartCanvas"></canvas>
+
+  <script>
+    const SC = 21;
+    const OY = 20;
+    const DURATION = 10;
+    const TICK = 16;
+    const ANIM = 42;
+    const LIFT = 34;
+    const GAP = 7;
+    const SIZES = [9, 10, 11, 12];
+    const FONT = "Arial";
+    const BG = "#080406";
+
+    const PHRASES = [
+      "I love you", "Seni seviyorum", "Te amo", "Je t'aime",
+      "Ich liebe dich", "Ti amo", "Eu te amo", "Я тебя люблю",
+      "사랑해", "愛してる", "我爱你", "मैं तुमसे प्यार करता हूँ",
+      "Σ' αγαπώ", "Ik hou van jou", "Jag älskar dig", "Kocham cię",
+      "ฉันรักเธอ", "Anh yêu em", "Aku cinta kamu", "Я тебе кохаю"
+    ];
+
+    // Jasny, miękki błysk baby pink przy wejściu słowa i migotaniu
+    const FLASH = [1.0, 0.86, 0.92];
+
+    const canvas = document.getElementById("heartCanvas");
+    const ctx = canvas.getContext("2d");
+
+    function createRng(seed) {
+      let s = seed >>> 0;
+      return {
+        nextFloat() {
+          s = (s + 0x6d2b79f5) >>> 0;
+          let t = Math.imul(s ^ (s >>> 15), 1 | s);
+          t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+          return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+        },
+        uniform(a, b) {
+          return a + (b - a) * this.nextFloat();
+        },
+        choice(arr) {
+          return arr[Math.floor(this.nextFloat() * arr.length)];
+        },
+        shuffle(arr) {
+          for (let i = arr.length - 1; i > 0; i--) {
+            const j = Math.floor(this.nextFloat() * (i + 1));
+            [arr[i], arr[j]] = [arr[j], arr[i]];
+          }
+        }
+      };
+    }
+
+    function heart(a) {
+      const x = 16 * Math.pow(Math.sin(a), 3);
+      const y =
+        13 * Math.cos(a) -
+        5 * Math.cos(2 * a) -
+        2 * Math.cos(3 * a) -
+        Math.cos(4 * a);
+      return [x * SC, y * SC + OY];
+    }
+
+    function clamp(v) {
+      return Math.max(0.0, Math.min(1.0, v));
+    }
+
+    function mix(a, b, k) {
+      return a.map((p, idx) => p + (b[idx] - p) * k);
+    }
+
+    function dim(c, k) {
+      return c.map(v => v * k);
+    }
+
+    function hx(c) {
+      const toHex = v =>
+        Math.round(clamp(v) * 255)
+          .toString(16)
+          .padStart(2, "0");
+      return "#" + toHex(c[0]) + toHex(c[1]) + toHex(c[2]);
+    }
+
+    function mathSin(v) {
+      return Math.sin(Math.PI * v);
+    }
+
+    const POLY = [];
+    for (let i = 0; i < 720; i++) {
+      POLY.push(heart((2 * Math.PI * i) / 720));
+    }
+
+    const EDGES = POLY.map((p, i) => [p, POLY[(i + 1) % POLY.length]]);
+    const YMAX = Math.max(...POLY.map(p => p[1]));
+    const YMIN = Math.min(...POLY.map(p => p[1]));
+    const CY = (YMAX + YMIN) / 2;
+
+    function measureTextWidth(text, size) {
+      ctx.font = `bold ${size}px ${FONT}`;
+      return ctx.measureText(text).width;
+    }
+
+    function spans(y) {
+      const xs = [];
+      for (const [[x1, y1], [x2, y2]] of EDGES) {
+        if ((y1 <= y && y < y2) || (y2 <= y && y < y1)) {
+          xs.push(x1 + ((y - y1) * (x2 - x1)) / (y2 - y1));
+        }
+      }
+      xs.sort((a, b) => a - b);
+      const out = [];
+      for (let i = 0; i + 1 < xs.length; i += 2) {
+        out.push([xs[i], xs[i + 1]]);
+      }
+      return out;
+    }
+
+    function intersect(A, B) {
+      const out = [];
+      for (const a of A) {
+        for (const b of B) {
+          const lo = Math.max(a[0], b[0]);
+          const hi = Math.min(a[1], b[1]);
+          if (hi - lo > 14) {
+            out.push([lo, hi]);
+          }
+        }
+      }
+      return out;
+    }
+
+    function* phraseCycle(rng) {
+      while (true) {
+        const order = PHRASES.slice();
+        rng.shuffle(order);
+        for (const item of order) {
+          yield item;
+        }
+      }
+    }
+
+    function mathDist(x, y) {
+      return Math.hypot(x / (16 * SC), (y - CY) / (14.5 * SC));
+    }
+
+    function build(rng) {
+      const cycle = phraseCycle(rng);
+      const rowH = Math.max(...SIZES.map(z => z * 1.25)) + 4;
+      const half = rowH / 2;
+      const placed = [];
+
+      let y = YMAX - half;
+      while (y > YMIN + half) {
+        const row = intersect(spans(y + half), spans(y - half));
+
+        for (let [lo, hi] of row) {
+          lo += 4;
+          hi -= 4;
+          let cur = lo + rng.uniform(0, 8);
+          const line = [];
+
+          while (true) {
+            let fit = null;
+            for (let attempt = 0; attempt < 10; attempt++) {
+              const text = cycle.next().value;
+              const size = rng.choice(SIZES);
+              const w = measureTextWidth(text, size);
+              if (cur + w <= hi) {
+                fit = [text, size, w];
+                break;
+              }
+            }
+            if (!fit) break;
+            const [text, size, w] = fit;
+            line.push([cur + w / 2, text, size, w]);
+            cur += w + GAP;
+          }
+
+          if (!line.length) continue;
+
+          if (line.length > 1) {
+            const left = hi - (line[line.length - 1][0] + line[line.length - 1][3] / 2);
+            for (let i = 0; i < line.length; i++) {
+              line[i][0] += (left * i) / (line.length - 1);
+            }
+          } else {
+            line[0][0] = (lo + hi) / 2;
+          }
+
+          for (let i = 0; i < line.length; i++) {
+            const [x, text, size] = line[i];
+            const edge = i === 0 || i === line.length - 1;
+            placed.push({ x, y, text, size, edge });
+          }
+        }
+
+        y -= rowH;
+      }
+
+      // Paleta baby pink: głęboki róż w środku, miękki baby pink i jasny róż na krawędziach
+      const deepPink = [0.78, 0.34, 0.52];
+      const babyPink = [0.98, 0.58, 0.74];
+      const softRose = [1.0, 0.72, 0.83];
+
+      for (const p of placed) {
+        const rad = Math.min(1.0, mathDist(p.x, p.y));
+        let base = mix(deepPink, babyPink, 0.25 + 0.75 * rad);
+        base = mix(base, softRose, rng.uniform(0, 0.35) + (p.edge ? 0.3 : 0));
+        p.color = base.map(v => Math.min(1, v));
+        p.rad = rad;
+      }
+
+      const edges = placed.filter(p => p.edge);
+      const inner = placed.filter(p => !p.edge);
+
+      edges.sort((a, b) => {
+        const angA = (Math.atan2(a.x, a.y - CY) + 2 * Math.PI) % (2 * Math.PI);
+        const angB = (Math.atan2(b.x, b.y - CY) + 2 * Math.PI) % (2 * Math.PI);
+        return angA - angB;
+      });
+
+      inner.sort((a, b) => {
+        const ka = -a.rad + rng.uniform(0, 0.08);
+        const kb = -b.rad + rng.uniform(0, 0.08);
+        return ka - kb;
+      });
+
+      return edges.concat(inner);
+    }
+
+    const BGC = [1, 3, 5].map(idx => parseInt(BG.slice(idx, idx + 2), 16) / 255);
+    const rng = createRng(11);
+
+    let ORDER = [];
+    let orderIter = null;
+    let RATE = 1;
+    let acc = 0.0;
+    let spawning = true;
+    let active = [];
+    let mainItems = [];
+    let viewScale = 1;
+    let shimmerTimer = null;
+    let flashResetTimer = null;
+    let candleTime = 0;
+
+    let postLoadStarted = false;
+    let beatElapsedMs = 0;
+    let currentBeatScale = 1.0;
+    let currentBeatBoost = 0.0;
+
+    const BEAT_DURATION_MS = 520;
+    const BEAT_GAP_MS = 240;
+    const TOTAL_BEATS = 3;
+
+    function updateThreeBeats(dtMs) {
+      if (spawning || active.length > 0) return;
+
+      if (!postLoadStarted) {
+        postLoadStarted = true;
+        beatElapsedMs = 0;
+      }
+
+      const cycleMs = BEAT_DURATION_MS + BEAT_GAP_MS;
+      const totalSequenceMs = TOTAL_BEATS * cycleMs;
+
+      if (beatElapsedMs < totalSequenceMs) {
+        const indexInCycle = beatElapsedMs % cycleMs;
+        if (indexInCycle < BEAT_DURATION_MS) {
+          const t = indexInCycle / BEAT_DURATION_MS;
+          const pulse1 = Math.sin(Math.min(1, t / 0.45) * Math.PI) * (t < 0.45 ? 1 : 0);
+          const pulse2 =
+            t >= 0.42
+              ? Math.sin(Math.min(1, (t - 0.42) / 0.58) * Math.PI) * 0.65
+              : 0;
+          const strength = Math.max(pulse1, pulse2);
+
+          currentBeatScale = 1.0 + 0.085 * strength;
+          currentBeatBoost = strength;
+        } else {
+          currentBeatScale = 1.0;
+          currentBeatBoost = 0.0;
+        }
+        beatElapsedMs += dtMs;
+      } else {
+        currentBeatScale = 1.0;
+        currentBeatBoost = 0.0;
+        startShimmer();
+      }
+    }
+
+    function resizeCanvas() {
+      const dpr = window.devicePixelRatio || 1;
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      viewScale = Math.min(w / 800, h / 800);
+    }
+
+    // Intensywna poświata świeczki w odcieniu baby pink wychodząca poza serce
+    function drawCandleLight(w, h) {
+      if (!mainItems.length) return;
+
+      const progress = clamp(mainItems.length / Math.max(1, ORDER.length));
+
+      const flicker =
+        0.90 +
+        0.07 * Math.sin(candleTime * 2.8) +
+        0.04 * Math.sin(candleTime * 6.5 + 1.1) +
+        0.025 * Math.cos(candleTime * 11.7);
+
+      const driftX = Math.sin(candleTime * 1.9) * 18 * viewScale;
+      const driftY = -10 * viewScale + Math.cos(candleTime * 2.3) * 14 * viewScale;
+
+      const cx = w / 2 + driftX;
+      const cy = h / 2 + driftY;
+
+      const outerRadius = Math.max(w, h) * (0.68 + 0.05 * flicker + 0.08 * currentBeatBoost);
+      const innerRadius = Math.min(w, h) * (0.28 + 0.05 * currentBeatBoost);
+      const intensity = clamp((0.25 + 0.75 * progress) * flicker + currentBeatBoost * 0.42);
+
+      const grad = ctx.createRadialGradient(cx, cy, innerRadius * 0.15, cx, cy, outerRadius);
+      grad.addColorStop(0, `rgba(255, 195, 220, ${0.26 * intensity})`);
+      grad.addColorStop(0.26, `rgba(248, 130, 178, ${0.20 * intensity})`);
+      grad.addColorStop(0.55, `rgba(215, 82, 138, ${0.11 * intensity})`);
+      grad.addColorStop(0.82, `rgba(135, 36, 82, ${0.045 * intensity})`);
+      grad.addColorStop(1, "rgba(8, 4, 6, 0)");
+
+      ctx.save();
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      ctx.restore();
+    }
+
+    function spawn(p, rngInstance) {
+      const item = {
+        ...p,
+        f: 0,
+        dx: rngInstance.uniform(-10, 10),
+        flashOverride: null
+      };
+      mainItems.push(item);
+      active.push(item);
+    }
+
+    function stepAnimation() {
+      candleTime += 0.035;
+
+      if (spawning) {
+        acc += RATE;
+        while (acc >= 1) {
+          acc -= 1;
+          const next = orderIter.next();
+          if (next.done) {
+            spawning = false;
+            break;
+          }
+          spawn(next.value, rng);
+        }
+      }
+
+      const nextActive = [];
+      for (const p of active) {
+        p.f += 1;
+        const u = clamp(p.f / ANIM);
+        const e = 1 - Math.pow(1 - u, 3);
+        const c = p.color;
+        const x = p.x;
+        const y = -p.y;
+        const hover = (1 - e) * LIFT;
+        const px = x + p.dx * (1 - e);
+        const py = y - hover;
+
+        p.shadowColor = hx(mix(BGC, dim(c, 0.30), e));
+        p.haloColor = hx(mix(BGC, dim(c, 0.25), e * e));
+        p.haloX = px;
+        p.haloY = py;
+
+        const flash = 0.75 * mathSin(clamp((u - 0.55) / 0.45));
+        const col = mix(mix(BGC, c, Math.pow(e, 1.5)), FLASH, flash);
+        p.mainColor = hx(col);
+        p.mainX = px;
+        p.mainY = py;
+
+        if (u >= 1) {
+          p.haloX = x;
+          p.haloY = y;
+          p.mainX = x;
+          p.mainY = y;
+          p.mainColor = hx(c);
+        } else {
+          nextActive.push(p);
+        }
+      }
+      active = nextActive;
+
+      updateThreeBeats(TICK);
+    }
+
+    function startShimmer() {
+      if (shimmerTimer) return;
+
+      function pulseOnce() {
+        if (!mainItems.length) return;
+        const target = rng.choice(mainItems);
+        target.flashOverride = hx(mix(target.color, FLASH, 0.65));
+
+        clearTimeout(flashResetTimer);
+        flashResetTimer = setTimeout(() => {
+          target.flashOverride = null;
+        }, 260);
+
+        shimmerTimer = setTimeout(pulseOnce, 140);
+      }
+
+      pulseOnce();
+    }
+
+    function drawScene() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      ctx.fillStyle = BG;
+      ctx.fillRect(0, 0, w, h);
+
+      drawCandleLight(w, h);
+
+      ctx.save();
+      ctx.translate(w / 2, h / 2);
+      ctx.scale(viewScale * currentBeatScale, viewScale * currentBeatScale);
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+
+      for (const p of mainItems) {
+        const x = p.x;
+        const y = -p.y;
+
+        ctx.shadowBlur = 0;
+        ctx.shadowColor = "transparent";
+
+        if (p.shadowColor) {
+          ctx.font = `bold ${p.size}px ${FONT}`;
+          ctx.fillStyle = p.shadowColor;
+          ctx.fillText(p.text, x + 2, y + 3);
+        }
+
+        if (p.haloColor) {
+          ctx.font = `bold ${p.size + 1}px ${FONT}`;
+          ctx.fillStyle = p.haloColor;
+          ctx.fillText(p.text, p.haloX, p.haloY);
+        }
+
+        if (p.mainColor) {
+          const activeColor = p.flashOverride || p.mainColor;
+          const isFlashing = Boolean(p.flashOverride);
+
+          ctx.font = `bold ${p.size}px ${FONT}`;
+          ctx.shadowColor = isFlashing || currentBeatBoost > 0.1
+            ? "rgba(255, 210, 228, 0.95)"
+            : "rgba(248, 130, 178, 0.72)";
+          ctx.shadowBlur = isFlashing
+            ? 14
+            : 8 + currentBeatBoost * 10;
+          ctx.fillStyle = activeColor;
+          ctx.fillText(p.text, p.mainX, p.mainY);
+        }
+      }
+
+      ctx.shadowBlur = 0;
+      ctx.restore();
+    }
+
+    function init() {
+      resizeCanvas();
+      ORDER = build(rng);
+      orderIter = ORDER[Symbol.iterator]();
+      RATE = ORDER.length / ((DURATION * 1000) / TICK);
+
+      setTimeout(() => {
+        setInterval(() => {
+          stepAnimation();
+          drawScene();
+        }, TICK);
+      }, 200);
+
+      drawScene();
+    }
+
+    window.addEventListener("resize", resizeCanvas);
+    init();
+  </script>
+</body>
+</html>
